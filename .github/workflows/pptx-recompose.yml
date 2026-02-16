@@ -1,0 +1,87 @@
+name: Recompose PowerPoint Files
+
+on:
+  pull_request:
+    paths:
+      - '**/*.pptx.src/**'
+
+jobs:
+  recompose:
+    name: Build .pptx from source
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find all .pptx.src directories
+        id: find-sources
+        run: |
+          sources=$(find . -maxdepth 3 -type d -name "*.pptx.src" | sort)
+          if [ -z "$sources" ]; then
+            echo "No .pptx.src directories found"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "sources<<EOF" >> "$GITHUB_OUTPUT"
+            echo "$sources" >> "$GITHUB_OUTPUT"
+            echo "EOF" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Recompose .pptx files
+        if: steps.find-sources.outputs.found == 'true'
+        run: |
+          echo "${{ steps.find-sources.outputs.sources }}" | while read -r src_dir; do
+            # Derive .pptx filename by stripping .src suffix
+            pptx_file="${src_dir%.src}"
+            echo "::group::Recomposing ${pptx_file}"
+
+            # Validate structure
+            if [ ! -f "${src_dir}/[Content_Types].xml" ] || [ ! -d "${src_dir}/ppt" ]; then
+              echo "::warning::${src_dir} is missing required structure, skipping"
+              echo "::endgroup::"
+              continue
+            fi
+
+            # Recompose: zip everything except _summaries
+            (cd "${src_dir}" && zip -r -X "../$(basename "${pptx_file}")" . -x "_summaries/*")
+
+            # Validate output
+            if [ -f "${pptx_file}" ]; then
+              size=$(stat -c%s "${pptx_file}" 2>/dev/null || stat -f%z "${pptx_file}")
+              echo "✓ Created ${pptx_file} (${size} bytes)"
+            else
+              echo "::error::Failed to create ${pptx_file}"
+              exit 1
+            fi
+
+            echo "::endgroup::"
+          done
+
+      - name: Upload .pptx artifacts
+        if: steps.find-sources.outputs.found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: powerpoint-files
+          path: |
+            **/*.pptx
+            !**/*.pptx.src/**
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Post summary
+        if: steps.find-sources.outputs.found == 'true'
+        run: |
+          echo "## 📊 PowerPoint Files Recomposed" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "The following presentations were rebuilt from their decomposed sources:" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| File | Size |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|------|------|" >> "$GITHUB_STEP_SUMMARY"
+          find . -maxdepth 3 -name "*.pptx" ! -path "*/.pptx.src/*" | sort | while read -r f; do
+            size=$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f")
+            human_size=$(numfmt --to=iec "$size" 2>/dev/null || echo "${size} bytes")
+            echo "| \`${f}\` | ${human_size} |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download the viewable .pptx files from the **powerpoint-files** artifact above." >> "$GITHUB_STEP_SUMMARY"
